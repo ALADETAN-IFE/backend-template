@@ -646,6 +646,9 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
         name: "@shared/common",
         version: "1.0.0",
         type: "commonjs",
+        dependencies: {
+          dotenv: "^18.0.5",
+        },
         exports: {
           "./config/*": "./config/*",
           "./utils/*": "./utils/*",
