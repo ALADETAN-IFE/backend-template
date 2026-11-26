@@ -1185,6 +1185,7 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
   }
 
   // Step 5: Install dependencies for all services
+  config.failedInstalls = [];
   if (config.skipInstall) {
     console.log(
       pc.yellow(
@@ -1196,6 +1197,28 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
     console.log(pc.cyan("\n📦 Installing dependencies for all services...\n"));
     let allInstallsSucceeded = true;
 
+    const sharedDir = path.join(target, "shared");
+    if (
+      !isInMicroserviceProject &&
+      fs.existsSync(path.join(sharedDir, "package.json"))
+    ) {
+      console.log(pc.cyan(`\n📦 Installing dependencies for shared...\n`));
+      try {
+        execSync(pm.install, { cwd: sharedDir, stdio: "inherit" });
+      } catch (error) {
+        allInstallsSucceeded = false;
+        config.failedInstalls.push("shared");
+        const relShared = (
+          path.relative(process.cwd(), sharedDir) || "."
+        ).replace(/\\/g, "/");
+        console.error(
+          pc.red(`\n❌ Failed to install dependencies for shared`)
+        );
+        console.error(pc.dim(`\nYou can install them later by running:`));
+        console.error(pc.cyan(`   cd ${relShared} && ${pm.install}\n`));
+      }
+    }
+
     for (const { serviceName, serviceRoot, deps, devDeps } of serviceConfigs) {
       console.log(
         pc.cyan(`\n📦 Installing dependencies for ${serviceName}...\n`)
@@ -1205,13 +1228,15 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
         execSync(pm.install, { cwd: serviceRoot, stdio: "inherit" });
       } catch (error) {
         allInstallsSucceeded = false;
+        config.failedInstalls.push(`services/${serviceName}`);
+        const relService = (
+          path.relative(process.cwd(), serviceRoot) || "."
+        ).replace(/\\/g, "/");
         console.error(
           pc.red(`\n❌ Failed to install dependencies for ${serviceName}`)
         );
         console.error(pc.dim(`\nYou can install them later by running:`));
-        console.error(
-          pc.cyan(`   cd services/${serviceName} && ${pm.install}\n`)
-        );
+        console.error(pc.cyan(`   cd ${relService} && ${pm.install}\n`));
       }
     }
 
@@ -1278,9 +1303,13 @@ if (!isInMicroserviceProject && config.projectType === "monolith") {
       config.installSucceeded = true;
     } catch (error) {
       config.installSucceeded = false;
+      const relTarget = (path.relative(process.cwd(), target) || ".").replace(
+        /\\/g,
+        "/"
+      );
       console.error(pc.red("\n❌ Failed to install monolith dependencies"));
       console.error(pc.dim(`\nYou can install them later by running:`));
-      console.error(pc.cyan(`   cd ${target} && ${pm.install}\n`));
+      console.error(pc.cyan(`   cd ${relTarget} && ${pm.install}\n`));
 
       if (
         error?.code === "ENOSPC" ||
@@ -1409,12 +1438,37 @@ if (isInMicroserviceProject) {
   if (!isCurrentDir) {
     console.log(`   ${pc.dim(`${step++}.`)} cd ${pc.bold(sanitizedName)}`);
   }
-  if (config.skipInstall) {
-    console.log(
-      `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
-        preferredPmCmds.install
-      )}`
-    );
+  if (config.skipInstall || !config.allInstallsSucceeded) {
+    if (config.packageManager === "pnpm") {
+      console.log(
+        `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
+          preferredPmCmds.install
+        )}`
+      );
+    } else {
+      const installTargets = config.skipInstall
+        ? [
+            ...(fs.existsSync(path.join(target, "shared", "package.json"))
+              ? ["shared"]
+              : []),
+            ...servicesToCreate.map((s) => `services/${s}`),
+          ]
+        : config.failedInstalls || [];
+      console.log(`   ${pc.dim(`${step++}.`)} Install dependencies:`);
+      console.log(
+        `      ${pc.bold(
+          `${preferredPmCmds.install} && ${preferredPmCmds.prepare}`
+        )}`
+      );
+      for (const subpath of installTargets) {
+        const up = Array(subpath.split("/").length).fill("..").join("/");
+        console.log(
+          `      ${pc.bold(
+            `cd ${subpath} && ${preferredPmCmds.install} && cd ${up}`
+          )}`
+        );
+      }
+    }
   }
   console.log(
     `   ${pc.dim(`${step++}.`)} Start services: ${pc.bold(preferredPmCmds.dev)}`
@@ -1427,10 +1481,10 @@ if (isInMicroserviceProject) {
   if (!isCurrentDir) {
     console.log(`   ${pc.dim(`${step++}.`)} cd ${pc.bold(sanitizedName)}`);
   }
-  if (config.skipInstall) {
+  if (config.skipInstall || !config.installSucceeded) {
     console.log(
       `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
-        preferredPmCmds.install
+        `${preferredPmCmds.install} && ${preferredPmCmds.prepare}`
       )}`
     );
   }
