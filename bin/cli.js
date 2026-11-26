@@ -150,6 +150,37 @@ function writeStarterWorkflow(target, config) {
       ? `  workflow_dispatch:`
       : `${releaseTriggerBlock}\n  pull_request:\n    branches:\n      - main\n      - dev`;
 
+  const isMicroservice = config.projectType === "microservice";
+  const isTypeScript = config.language !== "javascript";
+
+  const installStep =
+    isMicroservice && pm !== "pnpm"
+      ? `      - name: Install dependencies
+        shell: bash
+        run: |
+          ${installCmd}
+          if [ -f shared/package.json ]; then
+            (cd shared && ${installCmd})
+          fi
+          for service in services/*/; do
+            (cd "$service" && ${installCmd})
+          done`
+      : `      - name: Install dependencies
+        run: ${installCmd}`;
+
+  const buildStep = !isTypeScript
+    ? ""
+    : isMicroservice
+    ? `\n      - name: Run build
+        shell: bash
+        run: |
+          for service in services/*/; do
+            echo "Building $service"
+            (cd "$service" && ${buildCmd})
+          done\n`
+    : `\n      - name: Run build
+        run: ${buildCmd}\n`;
+
   const workflowContent = `name: ${workflowName}
 
 on:
@@ -171,18 +202,14 @@ ${setupPmSteps}      - name: Setup Node.js
         with:
           node-version: 20.x${cacheOption}
 
-      - name: Install dependencies
-        run: ${installCmd}
+${installStep}
 
       - name: Check code format
         run: ${checkFormatCmd}
 
       - name: Run linter
         run: ${lintCmd}
-
-      - name: Run build
-        run: ${buildCmd}
-${deploymentJob}
+${buildStep}${deploymentJob}
 `;
 
   fs.writeFileSync(path.join(workflowsDir, "ci_cd.yml"), workflowContent);
