@@ -1,6 +1,6 @@
 {
   "name": "@ifecodes/backend-template",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Production-ready Express + TypeScript/JavaScript backend generator with optional features and microservice support",
   "bin": {
     "ifecodes-template": "bin/cli.js",
@@ -15,7 +15,8 @@
   "scripts": {
     "lint": "eslint .",
     "format": "prettier --write .",
-    "postinstall": "node scripts/warn-install.js"
+    "postinstall": "node scripts/warn-install.js",
+    "check:warn-install": "node scripts/check-warn-install.js"
   },
   "repository": {
     "type": "git",

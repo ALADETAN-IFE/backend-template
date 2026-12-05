@@ -752,6 +752,20 @@ export const setupService = async (
 
         fs.writeFileSync(serverPath, serverContent);
       }
+
+      // Update middleware files to use shared imports (@/utils → @/shared/utils, @/config → @/shared/config)
+      const middlewaresDir = path.join(serviceRoot, "src", "middlewares");
+      if (fs.existsSync(middlewaresDir)) {
+        for (const file of fs.readdirSync(middlewaresDir)) {
+          if (!file.endsWith(`.${ext}`)) continue;
+          const mwPath = path.join(middlewaresDir, file);
+          let mwContent = fs.readFileSync(mwPath, "utf8");
+          mwContent = mwContent
+            .replace(/from\s+["']@\/utils["']/g, 'from "@/shared/utils"')
+            .replace(/from\s+["']@\/config["']/g, 'from "@/shared/config"');
+          fs.writeFileSync(mwPath, mwContent);
+        }
+      }
     }
   }
 
