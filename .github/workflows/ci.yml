@@ -14,7 +14,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
       - name: Run RepoGuard Security Check
         uses: ALADETAN-IFE/repoguard-action@ace200635ada2d8db1bad375628dca051cad7cd1 # v1
         with:
@@ -115,12 +115,15 @@ jobs:
       - name: Install & build all microservices
         shell: bash
         run: |
+          npm install --prefix test-micro/shared
+          BUILD_FAILED=0
           for service in test-micro/services/*/; do
             echo "▶ Installing deps for $service"
             npm install --prefix "$service"
             echo "▶ Building $service"
-            npm run build --prefix "$service" || true
+            npm run build --prefix "$service" || BUILD_FAILED=1
           done
+          exit $BUILD_FAILED
 
       # ── Microservice (nodocker/PM2 mode) — build check ────────
       - name: Test CLI generation (Microservice — nodocker)
@@ -137,12 +140,15 @@ jobs:
         shell: bash
         run: |
           npm install --prefix test-micro-pm2 || true
+          npm install --prefix test-micro-pm2/shared
+          BUILD_FAILED=0
           for service in test-micro-pm2/services/*/; do
             echo "▶ Installing deps for $service"
             npm install --prefix "$service"
             echo "▶ Building $service"
-            npm run build --prefix "$service" || true
+            npm run build --prefix "$service" || BUILD_FAILED=1
           done
+          exit $BUILD_FAILED
 
       # ── Cleanup ───────────────────────────────────────────────
       - name: Cleanup test projects

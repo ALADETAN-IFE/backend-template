@@ -150,7 +150,183 @@ function writeStarterWorkflow(target, config) {
       ? `  workflow_dispatch:`
       : `${releaseTriggerBlock}\n  pull_request:\n    branches:\n      - main\n      - dev`;
 
-  const workflowContent = `name: ${workflowName}
+  const isMicroservice = config.projectType === "microservice";
+  const isTypeScript = config.language !== "javascript";
+
+  const cacheDepPath =
+    pm === "npm"
+      ? `\n          cache-dependency-path: "**/package-lock.json"`
+      : pm === "pnpm"
+      ? `\n          cache-dependency-path: "**/pnpm-lock.yaml"`
+      : pm === "yarn"
+      ? `\n          cache-dependency-path: "**/yarn.lock"`
+      : "";
+
+  const deployNeeds =
+    isMicroservice && isTypeScript
+      ? "needs: [format-and-lint, build]"
+      : isMicroservice
+      ? "needs: [format-and-lint]"
+      : "needs: build";
+
+  const adjustedDeploymentJob = deploymentJob.replace(
+    /needs: build/g,
+    deployNeeds
+  );
+
+  let workflowContent;
+
+  if (isMicroservice) {
+    const buildJob = isTypeScript
+      ? `
+  # ------------------------
+  # 3️⃣ BUILD CHANGED SERVICES
+  # ------------------------
+  build:
+    name: Build (\${{ matrix.service }})
+    runs-on: ubuntu-latest
+    needs: [changes, format-and-lint]
+    if: needs.changes.outputs.has_services == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        service: \${{ fromJson(needs.changes.outputs.services) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+${setupPmSteps}      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20.x${cacheOption}${cacheDepPath}
+
+      - name: Install service dependencies
+        shell: bash
+        run: |
+          if [ -f shared/package.json ]; then
+            (cd shared && ${installCmd})
+          fi
+          (cd "services/\${{ matrix.service }}" && ${installCmd})
+
+      - name: Build service
+        shell: bash
+        run: (cd "services/\${{ matrix.service }}" && ${buildCmd})
+`
+      : "";
+
+    workflowContent = `name: ${workflowName}
+
+on:
+${onBlock}
+
+jobs:
+  # ------------------------
+  # 1️⃣ DETECT CHANGED SERVICES
+  # ------------------------
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      services: \${{ steps.filter.outputs.services }}
+      has_services: \${{ steps.filter.outputs.has_services }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Find affected services
+        id: filter
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+
+            const allServices = fs.existsSync("services")
+              ? fs.readdirSync("services").filter((d) => fs.statSync("services/" + d).isDirectory())
+              : [];
+
+            const eventName = process.env.GITHUB_EVENT_NAME || "";
+            const baseRef = process.env.GITHUB_BASE_REF || "";
+            const beforeSha = process.env.BEFORE_SHA || "";
+
+            let changedFiles = [];
+            let runAll = eventName === "workflow_dispatch";
+
+            if (!runAll) {
+              try {
+                let range = "";
+                if (eventName === "pull_request" && baseRef) {
+                  range = "origin/" + baseRef + "...HEAD";
+                } else if (beforeSha && !/^0+$/.test(beforeSha)) {
+                  range = beforeSha + "...HEAD";
+                } else {
+                  range = "HEAD~1...HEAD";
+                }
+                const out = execSync("git diff --name-only " + range, { encoding: "utf8" });
+                changedFiles = out.split(/\\r?\\n/).filter(Boolean);
+              } catch {
+                runAll = true;
+              }
+            }
+
+            if (
+              !runAll &&
+              changedFiles.some((f) =>
+                /^(shared\\/|package(-lock)?\\.json$|pnpm-workspace\\.yaml$|tsconfig\\.json$|eslint\\.config\\.js$|\\.prettierrc|\\.github\\/workflows\\/)/.test(f)
+              )
+            ) {
+              runAll = true;
+            }
+
+            const affected = runAll
+              ? allServices
+              : [...new Set(
+                  changedFiles
+                    .map((f) => f.match(/^services\\/([^/]+)\\//)?.[1])
+                    .filter((s) => s && allServices.includes(s))
+                )];
+
+            const outFile = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(outFile, "services=" + JSON.stringify(affected) + "\\n");
+            fs.appendFileSync(outFile, "has_services=" + (affected.length > 0 ? "true" : "false") + "\\n");
+          '
+        env:
+          BEFORE_SHA: \${{ github.event.before }}
+
+  # ------------------------
+  # 2️⃣ FORMAT & LINT
+  # ------------------------
+  format-and-lint:
+    name: Format & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+${setupPmSteps}      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20.x${cacheOption}${cacheDepPath}
+
+      - name: Install root dependencies
+        run: ${installCmd}
+
+      - name: Check code format
+        run: ${checkFormatCmd}
+
+      - name: Run linter
+        run: ${lintCmd}
+${buildJob}${adjustedDeploymentJob}
+`;
+  } else {
+    const buildStep = isTypeScript
+      ? `\n      - name: Run build
+        run: ${buildCmd}\n`
+      : "\n";
+
+    workflowContent = `name: ${workflowName}
 
 on:
 ${onBlock}
@@ -179,11 +355,9 @@ ${setupPmSteps}      - name: Setup Node.js
 
       - name: Run linter
         run: ${lintCmd}
-
-      - name: Run build
-        run: ${buildCmd}
-${deploymentJob}
+${buildStep}${adjustedDeploymentJob}
 `;
+  }
 
   fs.writeFileSync(path.join(workflowsDir, "ci_cd.yml"), workflowContent);
 }
@@ -646,6 +820,9 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
         name: "@shared/common",
         version: "1.0.0",
         type: "commonjs",
+        dependencies: {
+          dotenv: "^18.0.5",
+        },
         exports: {
           "./config/*": "./config/*",
           "./utils/*": "./utils/*",
@@ -1182,6 +1359,7 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
   }
 
   // Step 5: Install dependencies for all services
+  config.failedInstalls = [];
   if (config.skipInstall) {
     console.log(
       pc.yellow(
@@ -1193,6 +1371,28 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
     console.log(pc.cyan("\n📦 Installing dependencies for all services...\n"));
     let allInstallsSucceeded = true;
 
+    const sharedDir = path.join(target, "shared");
+    if (
+      !isInMicroserviceProject &&
+      fs.existsSync(path.join(sharedDir, "package.json"))
+    ) {
+      console.log(pc.cyan(`\n📦 Installing dependencies for shared...\n`));
+      try {
+        execSync(pm.install, { cwd: sharedDir, stdio: "inherit" });
+      } catch (error) {
+        allInstallsSucceeded = false;
+        config.failedInstalls.push("shared");
+        const relShared = (
+          path.relative(process.cwd(), sharedDir) || "."
+        ).replace(/\\/g, "/");
+        console.error(
+          pc.red(`\n❌ Failed to install dependencies for shared`)
+        );
+        console.error(pc.dim(`\nYou can install them later by running:`));
+        console.error(pc.cyan(`   cd ${relShared} && ${pm.install}\n`));
+      }
+    }
+
     for (const { serviceName, serviceRoot, deps, devDeps } of serviceConfigs) {
       console.log(
         pc.cyan(`\n📦 Installing dependencies for ${serviceName}...\n`)
@@ -1202,13 +1402,15 @@ if (isInMicroserviceProject || config.projectType === "microservice") {
         execSync(pm.install, { cwd: serviceRoot, stdio: "inherit" });
       } catch (error) {
         allInstallsSucceeded = false;
+        config.failedInstalls.push(`services/${serviceName}`);
+        const relService = (
+          path.relative(process.cwd(), serviceRoot) || "."
+        ).replace(/\\/g, "/");
         console.error(
           pc.red(`\n❌ Failed to install dependencies for ${serviceName}`)
         );
         console.error(pc.dim(`\nYou can install them later by running:`));
-        console.error(
-          pc.cyan(`   cd services/${serviceName} && ${pm.install}\n`)
-        );
+        console.error(pc.cyan(`   cd ${relService} && ${pm.install}\n`));
       }
     }
 
@@ -1275,9 +1477,13 @@ if (!isInMicroserviceProject && config.projectType === "monolith") {
       config.installSucceeded = true;
     } catch (error) {
       config.installSucceeded = false;
+      const relTarget = (path.relative(process.cwd(), target) || ".").replace(
+        /\\/g,
+        "/"
+      );
       console.error(pc.red("\n❌ Failed to install monolith dependencies"));
       console.error(pc.dim(`\nYou can install them later by running:`));
-      console.error(pc.cyan(`   cd ${target} && ${pm.install}\n`));
+      console.error(pc.cyan(`   cd ${relTarget} && ${pm.install}\n`));
 
       if (
         error?.code === "ENOSPC" ||
@@ -1406,12 +1612,37 @@ if (isInMicroserviceProject) {
   if (!isCurrentDir) {
     console.log(`   ${pc.dim(`${step++}.`)} cd ${pc.bold(sanitizedName)}`);
   }
-  if (config.skipInstall) {
-    console.log(
-      `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
-        preferredPmCmds.install
-      )}`
-    );
+  if (config.skipInstall || !config.allInstallsSucceeded) {
+    if (config.packageManager === "pnpm") {
+      console.log(
+        `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
+          preferredPmCmds.install
+        )}`
+      );
+    } else {
+      const installTargets = config.skipInstall
+        ? [
+            ...(fs.existsSync(path.join(target, "shared", "package.json"))
+              ? ["shared"]
+              : []),
+            ...servicesToCreate.map((s) => `services/${s}`),
+          ]
+        : config.failedInstalls || [];
+      console.log(`   ${pc.dim(`${step++}.`)} Install dependencies:`);
+      console.log(
+        `      ${pc.bold(
+          `${preferredPmCmds.install} && ${preferredPmCmds.prepare}`
+        )}`
+      );
+      for (const subpath of installTargets) {
+        const up = Array(subpath.split("/").length).fill("..").join("/");
+        console.log(
+          `      ${pc.bold(
+            `cd ${subpath} && ${preferredPmCmds.install} && cd ${up}`
+          )}`
+        );
+      }
+    }
   }
   console.log(
     `   ${pc.dim(`${step++}.`)} Start services: ${pc.bold(preferredPmCmds.dev)}`
@@ -1424,10 +1655,10 @@ if (isInMicroserviceProject) {
   if (!isCurrentDir) {
     console.log(`   ${pc.dim(`${step++}.`)} cd ${pc.bold(sanitizedName)}`);
   }
-  if (config.skipInstall) {
+  if (config.skipInstall || !config.installSucceeded) {
     console.log(
       `   ${pc.dim(`${step++}.`)} Install dependencies: ${pc.bold(
-        preferredPmCmds.install
+        `${preferredPmCmds.install} && ${preferredPmCmds.prepare}`
       )}`
     );
   }
