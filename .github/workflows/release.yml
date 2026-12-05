@@ -1,0 +1,97 @@
+name: Create GitHub Releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Specific tag to release (leave empty to publish all missing releases with notes files)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publish GitHub Release(s)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch all tags
+        run: git fetch --tags --force
+
+      - name: Create missing GitHub Releases from notes files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          find_notes_file() {
+            local tag="$1"
+            local ver="${tag#v}"
+            if [ -f "docs/releases/${tag}.md" ]; then
+              echo "docs/releases/${tag}.md"
+            elif [ -f "RELEASE_NOTES_${ver}.md" ]; then
+              echo "RELEASE_NOTES_${ver}.md"
+            else
+              echo ""
+            fi
+          }
+
+          LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1)
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAGS_TO_PROCESS="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAGS_TO_PROCESS="$INPUT_TAG"
+          else
+            # Process all tags that have a corresponding release notes file, in ascending SemVer order
+            TAGS_TO_PROCESS=$(
+              for f in docs/releases/v*.md; do
+                [ -e "$f" ] || continue
+                basename "$f" .md
+              done | sort -V
+            )
+          fi
+
+          for tag in $TAGS_TO_PROCESS; do
+            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              echo "⚠️ Tag ${tag} does not exist, skipping."
+              continue
+            fi
+
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "✅ Release ${tag} already exists, skipping."
+              continue
+            fi
+
+            NOTES_FILE=$(find_notes_file "$tag")
+            LATEST_FLAG="--latest=false"
+            if [ "$tag" = "$LATEST_TAG" ]; then
+              LATEST_FLAG="--latest"
+            fi
+
+            if [ -n "$NOTES_FILE" ]; then
+              echo "🚀 Creating release ${tag} from ${NOTES_FILE} (${LATEST_FLAG})..."
+              gh release create "$tag" \
+                --title "$tag" \
+                --notes-file "$NOTES_FILE" \
+                "$LATEST_FLAG"
+            else
+              echo "🚀 Creating release ${tag} with generated notes (${LATEST_FLAG})..."
+              gh release create "$tag" \
+                --title "$tag" \
+                --generate-notes \
+                "$LATEST_FLAG"
+            fi
+          done
