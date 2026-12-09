@@ -48,7 +48,7 @@
     "authentication",
     "colored-cli"
   ],
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Aladetan Fortune Ifeloju (IfeCodes) <fortuneifealadetan01@gmail.com>",
   "dependencies": {
     "picocolors": "^1.1.1",
